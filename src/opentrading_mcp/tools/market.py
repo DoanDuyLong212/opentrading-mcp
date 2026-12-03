@@ -267,10 +267,11 @@ def _num(row: dict[str, Any], keys: tuple[str, ...]) -> float:
 
 
 # market_candles_batch: most full candles one call returns (symbols x days). On
-# 2026-12-02 a 30-symbol call with days~5000 (~150k candles from 2002) was OOM-killed
+# 2026-12-02 a 30-symbol call with days~6000 (~150k candles from 2002) was OOM-killed
 # twice on the 512 MiB free instance, about 8 s after the tool returned. Measured
 # locally through the result conversion: 150k candles = +500 MB RSS, 25k = +85 MB.
-MAX_BATCH_CANDLES = 25_000
+# The instance already peaks near 380 MB, and agents run two or more calls at once.
+MAX_BATCH_CANDLES = 15_000
 
 # vnstock board rows carry percent_change/price_change (there is no `change` key);
 # the trailing spellings keep older upstream shapes working.
@@ -474,7 +475,7 @@ def register_market_tools(server: FastMCP) -> list[dict[str, Any]]:
         Không dùng khi: chỉ 1 mã (dùng vn_quote_history — sâu hơn, tới 365 nến, có 1W/1M); cần nến
             phút/intraday (dùng vn_equity_ohlcv).
 
-        days: số nến ngày mỗi mã (tối đa 100 mã; tối đa 25.000 nến mỗi lần gọi = số mã nhân days,
+        days: số nến ngày mỗi mã (tối đa 100 mã; tối đa 15.000 nến mỗi lần gọi = số mã nhân days,
             vượt thì days bị giảm kèm warning, trừ khi summary=true). summary/columns: summary
             chỉ trả {count,last,high,low}; columns giữ lại trường nêu tên.
         """
