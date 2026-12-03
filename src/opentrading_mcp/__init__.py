@@ -20,3 +20,12 @@ def _force_vnstock_guest() -> None:
 
 
 _force_vnstock_guest()
+
+
+def _mask_logged_query_secrets() -> None:
+    from opentrading_mcp import log_redact
+
+    log_redact.install()
+
+
+_mask_logged_query_secrets()
