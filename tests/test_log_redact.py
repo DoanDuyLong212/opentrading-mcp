@@ -13,10 +13,10 @@ from opentrading_mcp.log_redact import QuerySecretFilter, mask_query_secrets
 def test_mask_query_secrets_keeps_the_rest_of_the_url():
     url = (
         "https://api.stlouisfed.org/fred/series/observations?series_id=DFEDTARU"
-        "&api_key=03e1abcdef&file_type=json&limit=5"
+        "&api_key=FAKEKEY123&file_type=json&limit=5"
     )
     masked = mask_query_secrets(url)
-    assert "03e1abcdef" not in masked
+    assert "FAKEKEY123" not in masked
     assert "api_key=***" in masked
     assert "series_id=DFEDTARU" in masked and "limit=5" in masked
     assert mask_query_secrets("https://x/a?symbol=FPT&from=2002") == "https://x/a?symbol=FPT&from=2002"
