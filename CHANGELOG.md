@@ -4,6 +4,18 @@ Ghi các thay đổi **hợp đồng công khai** (tool schema, thứ tự/đơn
 client, prompt và skill bên harness kiểm tra lại. Mọi thay đổi ở đây đều bump
 fingerprint cache tương ứng, nên entry cache cũ không quay lại.
 
+## 2026-12-03
+
+### `market_candles_batch`: tối đa 25.000 nến mỗi lần gọi
+
+Ngày 02/12, một lần gọi 30 mã với `days≈5000` (khoảng 150k nến, kéo từ năm 2002) làm
+instance 512 MiB trên Render bị OOM kill hai lần. Hợp đồng mới:
+
+- Khi trả nến đầy đủ mà số mã × `days` > 25.000, `days` mỗi mã bị giảm xuống
+  `25000 // số_mã` và có thêm một warning `days X → Y: at most 25000 candles per call …`.
+- `summary=true` vẫn như cũ (chỉ 4 số mỗi mã).
+- Cache đọc lại đúng key đã ghi (trước đây batch đã lưu không bao giờ được đọc lại).
+
 ## 2026-11-17
 
 ### Quant tools: không bao giờ tự tạo ngày (#137)
