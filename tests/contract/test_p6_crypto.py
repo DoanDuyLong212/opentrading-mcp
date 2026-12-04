@@ -117,3 +117,19 @@ def test_spot_board_normalizes_raw(monkeypatch):
     assert rows[0]["symbol"] == "BTCUSDT"
     assert rows[0]["last"] == 67000.0
     assert rows[0]["change_pct"] == 1.5
+
+
+async def test_crypto_derivs_all_failed_is_unavailable(monkeypatch):
+    """Binance futures blocking the host (418/451) for every symbol must not read as 'available'."""
+
+    async def fake_block(fn: Any, tool: str, timeout_secs: float = 60.0) -> Any:
+        return [{"symbol": "DOGEUSDT", "error": "418 I'm a teapot"}]
+
+    import opentrading_mcp.tools.crypto as crypto_mod
+
+    monkeypatch.setattr(crypto_mod, "run_blocking", fake_block)
+    fn = _tool_fn("crypto_derivs")
+    env = await fn(symbols=["DOGEUSDT"])
+    _check_envelope(env, "crypto_derivs")
+    assert env["availability"] == "unavailable"
+    assert any("unreachable" in w for w in env["warnings"])

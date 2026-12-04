@@ -69,7 +69,7 @@ def register_vn_predictions_tools(server: FastMCP) -> list[dict[str, Any]]:
         return await _read(src, sql, tuple(args),
                            ["asset", "currency", "as_of_date", "origin", "target", "p_profit",
                             "p_gain15", "p_gain30", "p_gain150", "p_loss20", "median", "q10",
-                            "q90", "model_version"], filtered=bool(asset or currency))
+                            "q90", "name", "model_version"], filtered=bool(asset or currency))
 
     @server.tool(annotations=READ_ONLY)
     async def vn_predictions_sparkline(asset: str,

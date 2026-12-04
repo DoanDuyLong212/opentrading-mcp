@@ -74,3 +74,20 @@ async def test_sparkline_clamps_days():
     with patch.object(mod.db, "read_rows", fake):
         await listed["vn_predictions_sparkline"](asset="Họ GELEX", days=999)
     assert captured["args"][-1] == 365
+
+
+@pytest.mark.asyncio
+async def test_latest_column_list_matches_select():
+    """Columns map rows by position: they must follow the SELECT list (incl. `name`)."""
+    captured = {}
+
+    async def fake(tool, source, sql, args, cols, filtered=False):
+        captured["sql"], captured["cols"] = sql, list(cols)
+        return {"rows": []}
+
+    listed = _tools()
+    with patch.object(mod.db, "read_rows", fake):
+        await listed["vn_predictions_latest"]()
+    sel = captured["sql"].split("SELECT ", 1)[1].split(" FROM ", 1)[0]
+    names = [c.strip().split(" AS ")[-1].split("::")[0].strip() for c in sel.split(",")]
+    assert names == captured["cols"]

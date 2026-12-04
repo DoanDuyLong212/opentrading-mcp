@@ -106,6 +106,19 @@ def register_crypto_tools(server: FastMCP) -> list[dict[str, Any]]:
                 warnings=[str(exc)],
                 availability="unavailable",
             )
+        failed = [r for r in derivs if isinstance(r, dict) and r.get("error")]
+        if derivs and len(failed) == len(derivs):
+            why = f"binance futures unreachable: {str(failed[0]['error'])[:160]}"
+            # every symbol failed (e.g. Binance answers 418/451 to a blocked host IP): say so
+            # instead of an "available" envelope full of errors, and do not cache it for an hour
+            return make_envelope(
+                {"tool": "crypto_derivs", "derivs": derivs},
+                source="unavailable",
+                warnings=[*warnings, why],
+                availability="unavailable",
+            )
+        if failed:
+            warnings.append(f"{len(failed)}/{len(derivs)} symbols failed")
         return await cache_store(
             "crypto_derivs", fp, TTL_SECONDS["hour"],
             {"derivs": derivs}, source="binance-futures", warnings=warnings or None
