@@ -84,6 +84,11 @@ def signed_headers(method: str, path: str) -> dict[str, str]:
 # connect failure arms it: a read timeout means DNSE answered the connection, and the
 # fast failure below never re-arms it, so DNSE is tried again when the window ends.
 CONNECT_DOWN_FOR_S = 300.0
+# Opening the connection is quick wherever DNSE is reachable (well under 1 s from VN), so
+# a refused/unrouted host fails after this many seconds instead of the whole request
+# timeout: the first board/valuation call after each down window took ~21 s on Render.
+# Reading the answer keeps the caller's full timeout.
+CONNECT_TIMEOUT_S = 5.0
 _connect_lock = threading.Lock()
 _connect_down_until = 0.0
 
@@ -115,7 +120,10 @@ def _get(path: str, params: dict[str, Any] | None = None, timeout: int = 20) -> 
         )
     try:
         response = shared_client().get(
-            f"{BASE}{path}", headers=headers, params=params, timeout=timeout
+            f"{BASE}{path}",
+            headers=headers,
+            params=params,
+            timeout=httpx.Timeout(timeout, connect=min(CONNECT_TIMEOUT_S, timeout)),
         )
     except (httpx.ConnectTimeout, httpx.ConnectError) as exc:
         _mark_connect_down()
