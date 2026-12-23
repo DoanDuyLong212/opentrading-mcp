@@ -1,7 +1,7 @@
 """OHLCV tools: at most MAX_BARS bars per call.
 
 2026-12-23: vn_futures_ohlcv and vn_index_ohlcv with ~60000 one-minute bars OOM-killed the
-512 MiB instance (plans/oom-hotfix-2026-12-23.md).
+512 MiB instance.
 """
 
 from __future__ import annotations

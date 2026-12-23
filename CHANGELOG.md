@@ -19,6 +19,18 @@ hết RAM (OOM kill lúc 09:28:55Z).
 - Cache: `vn_index_ohlcv`, `vn_futures_ohlcv`, `vn_crypto_ohlcv` v2,
   `vn_equity_ohlcv`, `vn_quote_history` v3.
 
+## 2026-12-03
+
+### `market_candles_batch`: tối đa 15.000 nến mỗi lần gọi
+
+Ngày 02/12, một lần gọi 30 mã với `days≈6000` (khoảng 150k nến, kéo từ năm 2002) làm
+instance 512 MiB trên Render bị OOM kill hai lần. Hợp đồng mới:
+
+- Khi trả nến đầy đủ mà số mã × `days` > 15.000, `days` mỗi mã bị giảm xuống
+  `15000 // số_mã` và có thêm một warning `days X → Y: at most 15000 candles per call …`.
+- `summary=true` vẫn như cũ (chỉ 4 số mỗi mã).
+- Cache đọc lại đúng key đã ghi (trước đây batch đã lưu không bao giờ được đọc lại).
+
 ## 2026-11-17
 
 ### Quant tools: không bao giờ tự tạo ngày (#137)
