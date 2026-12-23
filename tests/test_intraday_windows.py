@@ -175,6 +175,32 @@ def test_a_window_refused_by_a_revoked_session_is_read_again(upstream):
     assert {s for s, _, _ in up.windows} == {"ssi"}
 
 
+def test_a_rate_limit_in_any_window_is_the_reported_reason(upstream):
+    class RateLimitError(Exception):
+        pass
+
+    def fail(source, first, last):
+        if last == TODAY:
+            time.sleep(0.1)  # the newest window times out after the older one was refused
+            raise RuntimeError("Hết thời gian chờ: ReadTimeout")
+        raise RateLimitError("429")
+
+    upstream(fail=fail)
+    with pytest.raises(ProviderUnavailable) as exc:
+        _futures(3000)
+    assert exc.value.reason == "upstream_rate_limited"
+
+
+# days = vnstock 6.0.0 _dates.lookback for 1m; its rounding adds a day at the first four
+@pytest.mark.parametrize(
+    "count,days", [(2025, 20), (3375, 28), (4050, 32), (4725, 36), (5000, 37)]
+)
+def test_the_oldest_day_is_the_one_vnstock_computes(upstream, count, days):
+    up = upstream(per_day=1)
+    _futures(count)
+    assert min(a for _, a, _ in up.windows) == TODAY - timedelta(days=days)
+
+
 def test_index_and_equity_use_the_same_windows(upstream):
     up = upstream()
     for fn in (vn_p.index_ohlcv, vn_p.equity_ohlcv):

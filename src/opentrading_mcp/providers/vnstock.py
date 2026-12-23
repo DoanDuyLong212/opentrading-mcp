@@ -785,7 +785,7 @@ def _recent_intraday(
     minutes = int(interval[:-1])
     last = _vn_today()
     # vnstock's own lookback for count_back: never read further back than one call did.
-    floor = last - timedelta(days=math.ceil(count * minutes * 1.6 / 270) + 7)
+    floor = last - timedelta(days=math.ceil(count * (minutes / 270 * 1.6)) + 7)
     span = max(_WINDOW_BARS // per_day, 1)
     want = math.ceil(count / per_day) + 1  # weekdays; one more for a session still running
     rows: list[dict[str, Any]] = []
@@ -807,7 +807,14 @@ def _recent_intraday(
                 try:
                     frame = job.result()
                 except Exception as exc:
-                    if _error_kind(exc) != "auth":
+                    kind = _error_kind(exc)
+                    if kind != "auth":
+                        # A 429 on another window is the reason to report: it tells the
+                        # client to wait, a timeout beside it does not.
+                        ended = [j.exception() for j in jobs if j.done() and not j.cancelled()]
+                        for other in ended:
+                            if kind != "rate" and other and _error_kind(other) == "rate":
+                                raise other from exc
                         raise
                     # ssi allows one session per key: windows that lose it together can
                     # clear each other's new token, so read this one again, alone.

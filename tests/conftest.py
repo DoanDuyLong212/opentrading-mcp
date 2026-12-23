@@ -68,6 +68,11 @@ def _install_vnstock_stand_ins() -> list[str]:
 
 VNSTOCK_STAND_INS = _install_vnstock_stand_ins()
 
+# The source chains are fixed when providers.vnstock is imported: a developer's or host's
+# setting must not change which sources the tests see.
+for _name in ("RENDER", "MCP_DISABLED_SOURCES"):
+    os.environ.pop(_name, None)
+
 from opentrading_mcp.providers.store import _memory  # noqa: E402 — after the stand-ins
 
 
