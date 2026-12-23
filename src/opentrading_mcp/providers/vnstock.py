@@ -11,8 +11,10 @@ from __future__ import annotations
 
 import math
 import os
+import re
 import threading
 import time
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta
 from datetime import time as dt_time
@@ -21,8 +23,9 @@ from typing import Any
 from opentrading_mcp.failures import VENDOR_DISABLED_CODES
 from opentrading_mcp.providers.circuit import guarded
 from opentrading_mcp.providers.errors import ProviderBadData, ProviderUnavailable
+from opentrading_mcp.providers.source_policy import disabled_sources, enabled
 from opentrading_mcp.units import INDEX_SYMBOLS
-from opentrading_mcp.vn_time import vn_today
+from opentrading_mcp.vn_time import vn_now, vn_today
 
 # Gen-6 source chains (first non-empty frame wins). The owner stopped using the
 # fhsc and fmp keys on 2026-11-08, so ssi is primary and dnse the fallback;
@@ -34,13 +37,14 @@ from opentrading_mcp.vn_time import vn_today
 # cash-flow code was removed (#81, #82).
 # Forex, gold and global indices moved to providers/yfinance.py (#78, #79);
 # bank FX to providers/vn_public.py (#85).
-SRC_EQUITY = ("ssi", "dnse")
+# enabled() drops the sources this host cannot reach (dnse on Render, #118).
+SRC_EQUITY = enabled("ssi", "dnse")
 SRC_QUOTE: tuple[str, ...] = ()  # market.equity.quote: fhsc/tcbs only
-SRC_TRADES = ("dnse",)  # market.equity.trades: dnse/tcbs only
-SRC_LISTING = ("ssi", "dnse")
-SRC_INDEX = ("ssi", "dnse")
-SRC_DERIV = ("ssi", "dnse")
-SRC_CRYPTO = ("binance",)
+SRC_TRADES = enabled("dnse")  # market.equity.trades: dnse/tcbs only
+SRC_LISTING = enabled("ssi", "dnse")
+SRC_INDEX = enabled("ssi", "dnse")
+SRC_DERIV = enabled("ssi", "dnse")
+SRC_CRYPTO = enabled("binance")
 SRC_FUNDAMENTAL: tuple[str, ...] = ()  # fundamental.* and reference.company.*: fhsc only
 
 # Every variable a source needs (vnstock's names). binance is keyless.
@@ -143,8 +147,10 @@ def _chain_error(
     from opentrading_mcp.tools.shared import RATE_LIMITED
 
     if not errors and not empty:
+        off = ", ".join(sorted(disabled_sources()))
+        why = f"{off} switched off here by MCP_DISABLED_SOURCES" if off else "fhsc/fmp discontinued"
         return ProviderUnavailable(
-            f"no source configured for {label} (fhsc/fmp discontinued)", reason=NOT_CONFIGURED
+            f"no source configured for {label} ({why})", reason=NOT_CONFIGURED
         )
     parts = [f"{src}: {_source_error_text(exc)}" for src, exc in errors]
     parts += [f"{src}: empty" for src in empty]
@@ -251,6 +257,7 @@ def quota_info() -> dict[str, Any]:
             "sources": sources,
             "chains": chains,
             "discontinued": ["fhsc", "fmp"],
+            "disabled_here": sorted(disabled_sources()),
         }
     except Exception as exc:
         return {"tier": "unknown", "note": str(exc)[:100]}
@@ -745,6 +752,109 @@ def _clean(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return clean
 
 
+# --- intraday bars in date windows -------------------------------------------------
+# One vnstock call pages through its whole lookback one page after another, and ssi sends
+# every bar older than a few sessions twice (identical rows, checked 2026-12-23), so 5000
+# one-minute bars took 12 pages and ~6 s, almost all of it waiting. Windows of whole days
+# are fetched three at a time instead, newest first, and only as far back as needed.
+_SESSION_BARS = {"1m": 225, "3m": 75, "5m": 45, "15m": 15}  # bars a full session has, at least
+_WINDOW_BARS = 900  # per window: at most two ssi pages (1000 rows each) with the repeats
+_WINDOW_WORKERS = 3  # shared by all calls: bounds memory, and stays under ssi's 10 requests/s
+_WINDOW_POOL = ThreadPoolExecutor(max_workers=_WINDOW_WORKERS, thread_name_prefix="bars")
+
+
+def _weekdays_back(last: date, count: int) -> date:
+    """The day that starts a window of ``count`` weekdays ending on ``last``."""
+    day = last
+    while True:
+        if day.weekday() < 5:
+            count -= 1
+            if count <= 0:
+                return day
+        day -= timedelta(days=1)
+
+
+def _recent_intraday(
+    ohlcv: Callable[..., Any], count: int, interval: str
+) -> list[dict[str, Any]]:
+    """The newest ``count`` bars, ascending. ``ohlcv(start=, end=, interval=)`` reads one window.
+
+    Any failed window fails the call: a hole in the middle must not look like an answer.
+    """
+    per_day = _SESSION_BARS[interval]
+    minutes = int(interval[:-1])
+    last = _vn_today()
+    # vnstock's own lookback for count_back: never read further back than one call did.
+    floor = last - timedelta(days=math.ceil(count * (minutes / 270 * 1.6)) + 7)
+    span = max(_WINDOW_BARS // per_day, 1)
+    want = math.ceil(count / per_day) + 1  # weekdays; one more for a session still running
+    rows: list[dict[str, Any]] = []
+    while last >= floor and len(rows) < count:
+        windows: list[tuple[date, date]] = []
+        while want > 0 and last >= floor:
+            first = max(_weekdays_back(last, min(span, want)), floor)
+            windows.append((first, last))
+            want -= span
+            last = first - timedelta(days=1)
+        jobs = [
+            _WINDOW_POOL.submit(
+                ohlcv, start=first.isoformat(), end=end.isoformat(), interval=interval
+            )
+            for first, end in windows
+        ]
+        try:
+            for job, (first, end) in zip(jobs, windows, strict=True):
+                try:
+                    frame = job.result()
+                except Exception as exc:
+                    kind = _error_kind(exc)
+                    if kind != "auth":
+                        # A 429 on another window is the reason to report: it tells the
+                        # client to wait, a timeout beside it does not.
+                        ended = [j.exception() for j in jobs if j.done() and not j.cancelled()]
+                        for other in ended:
+                            if kind != "rate" and other and _error_kind(other) == "rate":
+                                raise other from exc
+                        raise
+                    # ssi allows one session per key: windows that lose it together can
+                    # clear each other's new token, so read this one again, alone.
+                    frame = ohlcv(
+                        start=first.isoformat(), end=end.isoformat(), interval=interval
+                    )
+                part = [] if frame is None else _records(frame)
+                if not part and frame is not None and len(frame):
+                    raise ProviderBadData("unreadable intraday window")
+                rows.extend(part)
+        finally:
+            for job in jobs:
+                job.cancel()
+        want = span * _WINDOW_WORKERS  # holidays or a thinly traded symbol: go further back
+    return _ascending_by_time(rows)[-count:]
+
+
+def _bars(
+    chain: tuple[str, ...],
+    asset: Callable[[str], Any],
+    count: int,
+    interval: str,
+    label: str,
+    *,
+    windowed: bool = True,
+) -> list[dict[str, Any]]:
+    """Newest ``count`` bars, ascending, from the first source of ``chain`` that has any.
+    ``asset(source)`` is the vnstock object whose ``ohlcv`` is called."""
+
+    def fetch(source: str) -> Any:
+        if windowed and interval in _SESSION_BARS and count > 0:
+            return _recent_intraday(
+                lambda **window: asset(source).ohlcv(**window), count, interval
+            )
+        return asset(source).ohlcv(count_back=count, interval=interval)
+
+    frame = _fetch_frame([(source, (lambda s=source: fetch(s))) for source in chain], label)
+    return frame if isinstance(frame, list) else _ascending_by_time(_records(frame))
+
+
 @guarded("vnstock")
 def index_ohlcv(
     symbol: str = "VNINDEX", count: int = 100, interval: str = "1D"
@@ -754,28 +864,17 @@ def index_ohlcv(
     except ImportError as exc:
         raise ProviderUnavailable("vnstock not installed") from exc
     try:
-        frame = _fetch_frame(
-            [
-                (
-                    source,
-                    (
-                        lambda source=source: (
-                            Market(source)
-                            .index(symbol.upper())
-                            .ohlcv(count_back=count, interval=interval)
-                        )
-                    ),
-                )
-                for source in SRC_INDEX
-            ],
+        rows = _bars(
+            SRC_INDEX,
+            lambda source: Market(source).index(symbol.upper()),
+            count,
+            interval,
             f"index bars {symbol}",
         )
     except ProviderUnavailable as exc:
         raise _rewrap(exc, f"vnstock index ohlcv failed: {symbol}") from exc
-    rows = _records(frame)
     if not rows:
         raise ProviderUnavailable(f"no index bars for {symbol}")
-    rows = _ascending_by_time(rows)
     if interval.strip().upper() == "1D":
         rows = _with_today_bars(symbol, rows)[-max(count, 1) :]
     return rows
@@ -793,28 +892,17 @@ def equity_ohlcv(symbol: str, count: int = 100, interval: str = "1D") -> list[di
     except ImportError as exc:
         raise ProviderUnavailable("vnstock not installed") from exc
     try:
-        frame = _fetch_frame(
-            [
-                (
-                    source,
-                    (
-                        lambda source=source: (
-                            Market(source)
-                            .equity(symbol.upper())
-                            .ohlcv(count_back=count, interval=interval)
-                        )
-                    ),
-                )
-                for source in SRC_EQUITY
-            ],
+        rows = _bars(
+            SRC_EQUITY,
+            lambda source: Market(source).equity(symbol.upper()),
+            count,
+            interval,
             f"equity bars {symbol}",
         )
     except ProviderUnavailable as exc:
         raise _rewrap(exc, f"vnstock equity ohlcv failed: {symbol}") from exc
-    rows = _records(frame)
     if not rows:
         raise ProviderUnavailable(f"no equity bars for {symbol}")
-    rows = _ascending_by_time(rows)
     if interval.strip().upper() == "1D":
         rows = _with_today_bars(symbol, rows)[-max(count, 1) :]
     return rows
@@ -829,28 +917,21 @@ def futures_ohlcv(
     except ImportError as exc:
         raise ProviderUnavailable("vnstock not installed") from exc
     try:
-        frame = _fetch_frame(
-            [
-                (
-                    source,
-                    (
-                        lambda source=source: (
-                            Market(source)
-                            .futures(symbol.upper())
-                            .ohlcv(count_back=count, interval=interval)
-                        )
-                    ),
-                )
-                for source in SRC_DERIV
-            ],
+        rows = _bars(
+            SRC_DERIV,
+            lambda source: Market(source).futures(symbol.upper()),
+            count,
+            interval,
             f"futures bars {symbol}",
+            # A dated contract (VN30F2612) has a life, and vnstock refuses a window outside
+            # it: only the continuous codes (VN30F1M, VN30F2Q) are read in windows.
+            windowed=re.fullmatch(r".+F\d[MQ]", symbol.strip().upper()) is not None,
         )
     except ProviderUnavailable as exc:
         raise _rewrap(exc, f"vnstock futures ohlcv failed: {symbol}") from exc
-    rows = _records(frame)
     if not rows:
         raise ProviderUnavailable(f"no futures bars for {symbol}")
-    return _ascending_by_time(rows)
+    return rows
 
 
 @guarded("vnstock")
@@ -1037,10 +1118,12 @@ _partial_cache: dict[str, tuple[float, dict[str, Any] | None]] = {}
 _partial_lock = threading.Lock()
 
 
-def _vn_today() -> date:
-    from zoneinfo import ZoneInfo
+def _vn_now() -> datetime:
+    return vn_now()
 
-    return datetime.now(ZoneInfo("Asia/Ho_Chi_Minh")).date()
+
+def _vn_today() -> date:
+    return _vn_now().date()
 
 
 def _today_partial_bar(symbol: str) -> dict[str, Any] | None:
@@ -1050,6 +1133,9 @@ def _today_partial_bar(symbol: str) -> dict[str, Any] | None:
     today = _vn_today()
     if today.weekday() >= 5:
         return None
+    clock = _vn_now()
+    if clock.date() == today and clock.time() < dt_time(9, 0):
+        return None  # HOSE opens at 09:00: no bar exists yet, so no request
     key = f"{sym}|{today.isoformat()}"
     now = time.monotonic()
     with _partial_lock:

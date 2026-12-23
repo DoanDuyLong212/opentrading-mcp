@@ -19,6 +19,20 @@ hết RAM (OOM kill lúc 09:28:55Z).
 - Cache: `vn_index_ohlcv`, `vn_futures_ohlcv`, `vn_crypto_ohlcv` v2,
   `vn_equity_ohlcv`, `vn_quote_history` v3.
 
+### Nguồn dữ liệu không tới được thì bỏ qua, không chờ (#118)
+
+- Biến mới `MCP_DISABLED_SOURCES` (danh sách cách nhau bởi dấu phẩy). Không đặt thì
+  Render tự tắt `dnse`, nơi khác bật hết; đặt rỗng để bật lại tất cả.
+- Khi `dnse` bị tắt: nến, listing chỉ hỏi `ssi`, không còn chờ 10 giây; `vn_trades` trả
+  `unavailable` với `not_configured` ngay; bảng giá dùng luôn đường dự phòng ssi.
+- `source_status` có thêm `disabled_here`.
+- Trước 09:00 giờ VN không còn hỏi nến 1 phút của hôm nay để dựng nến ngày tạm.
+
+### Nến 1m/3m/5m/15m: tải theo từng đoạn ngày, ba đoạn cùng lúc
+
+`vn_index_ohlcv`, `vn_equity_ohlcv`, `vn_futures_ohlcv`: dữ liệu trả về không đổi, chỉ
+nhanh hơn. Một đoạn lỗi thì chuyển sang nguồn kế tiếp, không trả chuỗi bị hổng.
+
 ## 2026-12-03
 
 ### `market_candles_batch`: tối đa 15.000 nến mỗi lần gọi
