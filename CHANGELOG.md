@@ -4,6 +4,21 @@ Ghi các thay đổi **hợp đồng công khai** (tool schema, thứ tự/đơn
 client, prompt và skill bên harness kiểm tra lại. Mọi thay đổi ở đây đều bump
 fingerprint cache tương ứng, nên entry cache cũ không quay lại.
 
+## 2026-12-23
+
+### Tool nến: tối đa 5.000 nến mỗi lần gọi
+
+Hai lời gọi nến 1 phút khoảng 60.000 nến chạy chồng nhau đã làm instance 512 MiB
+hết RAM (OOM kill lúc 09:28:55Z).
+
+- `vn_index_ohlcv`, `vn_equity_ohlcv`, `vn_futures_ohlcv`, `vn_crypto_ohlcv`
+  (`count`) và `vn_quote_history` (`days`): nhiều hơn 5.000 bị cắt còn 5.000 nến
+  mới nhất, kèm warning. Áp cho mọi interval và cả `summary=true`.
+- `vn_quote_history`: docstring từng ghi tối đa 365 nến nhưng code không áp; mức
+  đúng là 5.000.
+- Cache: `vn_index_ohlcv`, `vn_futures_ohlcv`, `vn_crypto_ohlcv` v2,
+  `vn_equity_ohlcv`, `vn_quote_history` v3.
+
 ## 2026-11-17
 
 ### Quant tools: không bao giờ tự tạo ngày (#137)

@@ -21,6 +21,7 @@ from opentrading_mcp.tools.shared import (
     AnyContext,
     cache_lookup,
     cache_store,
+    clamp_bars,
     last_bar_time,
     pick_value,
     price_ttl,
@@ -72,22 +73,24 @@ def register_vn_tools(server: FastMCP) -> list[dict[str, Any]]:
             (dùng vn_equity_ohlcv); cần giá khớp hiện tại (dùng vn_equity_quote_batch). Không có
             tool nào tên stock_history — chính là tool này.
 
-        days: số nến yêu cầu (tối đa 365 nến; nến tuần/tháng bao phủ dài hơn theo hệ số).
+        days: số nến yêu cầu, tối đa 5000 mỗi lần gọi (nhiều hơn bị cắt, có warning); nến
+            tuần/tháng bao phủ dài hơn theo hệ số.
         interval: '1D' (mặc định), '1W', '1M'. Nến 1W/1M mang ngày cuối kỳ (Chủ nhật cuối tuần,
         ngày cuối tháng) nên nến của kỳ hiện tại có thể ghi một ngày chưa tới; kỳ không có phiên
         (tuần Tết) bị bỏ. summary/columns: summary chỉ trả {count,last,high,low}; columns giữ
         trường nêu tên.
         """
-        # v2: all units.INDEX_SYMBOLS codes ride the index group (#77).
-        fp = f"v2|{symbol}|{days}|{summary}|{columns}|{interval}"
+        # v3: at most MAX_BARS bars per call; the key keeps the requested days.
+        fp = f"v3|{symbol}|{days}|{summary}|{columns}|{interval}"
         hit = await cache_lookup("vn_quote_history", fp)
         if hit is not None:
             return hit
         if ctx is not None:
             await ctx.log("info", f"vn_quote_history {symbol} {days}d {interval}")
+        bars, warnings = clamp_bars(days, "days")
         try:
             candles = await run_blocking(
-                functools.partial(vn_p.quote_history, symbol, days, interval),
+                functools.partial(vn_p.quote_history, symbol, bars, interval),
                 "vn_quote_history",
             )
             if summary:
@@ -99,6 +102,7 @@ def register_vn_tools(server: FastMCP) -> list[dict[str, Any]]:
                     s,
                     source="vnstock",
                     data_time=s.get("last_t"),
+                    warnings=warnings,
                 )
             return await cache_store(
                 "vn_quote_history",
@@ -107,6 +111,7 @@ def register_vn_tools(server: FastMCP) -> list[dict[str, Any]]:
                 {"symbol": symbol.upper(), "candles": _project(candles, columns)},
                 source="vnstock",
                 data_time=last_bar_time(candles),
+                warnings=warnings,
             )
         except (ProviderUnavailable, ProviderBadData) as exc:
             return _na("vn_quote_history", str(exc))
