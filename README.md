@@ -65,6 +65,8 @@ mỗi nguồn dữ liệu là một tài khoản Open API riêng, khoá đặt b
     Vietstock financeinfo. Còn hồ sơ công ty chi tiết và giao dịch nội bộ trả `unavailable` với
     `reason: not_configured` (`vs_company_info` có tên/sàn/loại hình).
 - `source_status` → `quota_info.chains` cho biết mỗi nhóm route còn nguồn nào trả lời được.
+- `MCP_DISABLED_SOURCES` (vd. `dnse`): nguồn máy này không tới được thì bỏ qua thay vì chờ timeout.
+  Không đặt thì Render tự tắt `dnse` (#118); chạy ở máy có IP Việt Nam thì mọi nguồn đều bật.
 - Đăng ký khoá: developers.ssi.com.vn và DNSE; lưu qua env (Render env vars hoặc `.env` local,
   gitignore sẵn).
 - Không còn hạn mức 60 request/phút phía Vnstock; giới hạn tần suất do từng nguồn quyết định.

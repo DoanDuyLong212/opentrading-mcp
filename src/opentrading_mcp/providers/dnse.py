@@ -37,6 +37,7 @@ from opentrading_mcp.providers.errors import (
     ProviderUnavailable,
 )
 from opentrading_mcp.providers.pool import shared_client
+from opentrading_mcp.providers.source_policy import disabled_sources
 
 BASE = "https://openapi.dnse.com.vn"
 WS_URL = "wss://ws-openapi.dnse.com.vn/v1/stream?encoding=json"
@@ -105,6 +106,12 @@ def _get(path: str, params: dict[str, Any] | None = None, timeout: int = 20) -> 
         headers = signed_headers("get", path)
     except ProviderAuthMissing:
         raise
+    if "dnse" in disabled_sources():
+        # "dnse unreachable" keeps dnse_board's ssi fallback working (_unreachable)
+        raise ProviderUnavailable(
+            f"dnse unreachable: {path} (switched off here: MCP_DISABLED_SOURCES)",
+            reason="upstream_down",
+        )
     left = _connect_down_left()
     if left > 0:
         # "dnse unreachable" keeps dnse_board's ssi fallback working (_unreachable)
