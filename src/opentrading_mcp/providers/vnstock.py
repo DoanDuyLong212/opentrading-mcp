@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import math
 import os
+import re
 import threading
 import time
 from collections.abc import Callable
@@ -802,8 +803,17 @@ def _recent_intraday(
             for first, end in windows
         ]
         try:
-            for job in jobs:
-                frame = job.result()
+            for job, (first, end) in zip(jobs, windows, strict=True):
+                try:
+                    frame = job.result()
+                except Exception as exc:
+                    if _error_kind(exc) != "auth":
+                        raise
+                    # ssi allows one session per key: windows that lose it together can
+                    # clear each other's new token, so read this one again, alone.
+                    frame = ohlcv(
+                        start=first.isoformat(), end=end.isoformat(), interval=interval
+                    )
                 part = [] if frame is None else _records(frame)
                 if not part and frame is not None and len(frame):
                     raise ProviderBadData("unreadable intraday window")
@@ -816,13 +826,19 @@ def _recent_intraday(
 
 
 def _bars(
-    chain: tuple[str, ...], asset: Callable[[str], Any], count: int, interval: str, label: str
+    chain: tuple[str, ...],
+    asset: Callable[[str], Any],
+    count: int,
+    interval: str,
+    label: str,
+    *,
+    windowed: bool = True,
 ) -> list[dict[str, Any]]:
     """Newest ``count`` bars, ascending, from the first source of ``chain`` that has any.
     ``asset(source)`` is the vnstock object whose ``ohlcv`` is called."""
 
     def fetch(source: str) -> Any:
-        if interval in _SESSION_BARS and count > 0:
+        if windowed and interval in _SESSION_BARS and count > 0:
             return _recent_intraday(
                 lambda **window: asset(source).ohlcv(**window), count, interval
             )
@@ -900,6 +916,9 @@ def futures_ohlcv(
             count,
             interval,
             f"futures bars {symbol}",
+            # A dated contract (VN30F2612) has a life, and vnstock refuses a window outside
+            # it: only the continuous codes (VN30F1M, VN30F2Q) are read in windows.
+            windowed=re.fullmatch(r".+F\d[MQ]", symbol.strip().upper()) is not None,
         )
     except ProviderUnavailable as exc:
         raise _rewrap(exc, f"vnstock futures ohlcv failed: {symbol}") from exc

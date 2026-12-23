@@ -144,6 +144,37 @@ def test_one_failed_window_is_not_a_silent_gap(upstream):
         _futures(3000)
 
 
+def test_a_dated_contract_keeps_the_single_call(monkeypatch):
+    # vnstock refuses a window outside the contract's life, so windows would fail the call
+    seen = []
+
+    def ohlcv(**kw):
+        seen.append(kw)
+        return _Frame([{"time": "2026-12-17T14:45:00+07:00", "close": 1.0}])
+
+    group = lambda symbol: types.SimpleNamespace(ohlcv=ohlcv)  # noqa: E731
+    market = lambda source: types.SimpleNamespace(futures=group)  # noqa: E731
+    monkeypatch.setitem(sys.modules, "vnstock", types.SimpleNamespace(Market=market))
+    assert len(vn_p.futures_ohlcv.__wrapped__("VN30F2612", 1000, "1m")) == 1
+    assert seen == [{"count_back": 1000, "interval": "1m"}]
+
+
+def test_a_window_refused_by_a_revoked_session_is_read_again(upstream):
+    class AuthError(Exception):
+        pass
+
+    refused = []
+
+    def fail(source, first, last):
+        if last < TODAY and not refused:
+            refused.append(source)
+            raise AuthError("session revoked")
+
+    up = upstream(fail=fail)
+    assert [r["time"] for r in _futures(3000)] == _expected(up, 3000)
+    assert {s for s, _, _ in up.windows} == {"ssi"}
+
+
 def test_index_and_equity_use_the_same_windows(upstream):
     up = upstream()
     for fn in (vn_p.index_ohlcv, vn_p.equity_ohlcv):
