@@ -79,6 +79,19 @@ def project_rows(rows: list[dict[str, Any]], columns: list[str] | None) -> list[
     return [{k: r[k] for k in columns if k in r} for r in rows]
 
 
+# Bars one OHLCV call may request. 2026-12-23: two overlapping one-minute calls of ~60000 bars
+# OOM-killed the 512 MiB instance (vnstock keeps every page in memory, and a timed-out thread
+# keeps paging). Two concurrent 5000-bar calls on a 300 MB process peak at ~396 MB.
+MAX_BARS = 5_000
+
+
+def clamp_bars(requested: int, name: str) -> tuple[int, list[str]]:
+    """Trim a bar count to MAX_BARS; the warning names the parameter that was trimmed."""
+    if requested <= MAX_BARS:
+        return requested, []
+    return MAX_BARS, [f"{name} {requested} → {MAX_BARS}: at most {MAX_BARS} bars per call"]
+
+
 TIME_KEYS = ("t", "time", "Time", "date", "Date")
 
 

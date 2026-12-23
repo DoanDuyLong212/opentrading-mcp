@@ -23,6 +23,7 @@ from opentrading_mcp.tools.shared import (
     READ_ONLY,
     cache_lookup,
     cache_store,
+    clamp_bars,
     last_bar_time,
     pick_value,
     price_ttl,
@@ -66,30 +67,34 @@ def register_vn_ext_tools(server: FastMCP) -> list[dict[str, Any]]:
     ) -> dict[str, Any]:
         """Index bars for VN tickers. Use for index history and breadth.
 
+        count: bars requested, at most 5000 per call (more is trimmed, with a warning).
         interval: bar size ('1D' daily; intraday like '1m'/'15m' where supported).
         summary/columns: summary returns {count,last,high,low} only; columns keeps named fields.
         """
-        fp = f"{symbol}|{count}|{summary}|{columns}|{interval}"
+        # v2: at most MAX_BARS bars per call; the key keeps the requested count.
+        fp = f"v2|{symbol}|{count}|{summary}|{columns}|{interval}"
         hit = await cache_lookup("vn_index_ohlcv", fp)
         if hit is not None:
             return hit
+        bars, warnings = clamp_bars(count, "count")
         try:
-            rows = await _call("vn_index_ohlcv", vn_p.index_ohlcv, symbol, count, interval)
+            rows = await _call("vn_index_ohlcv", vn_p.index_ohlcv, symbol, bars, interval)
             if summary:
                 s = _summarize(symbol, rows)
                 return await cache_store(
                     "vn_index_ohlcv",
-                    f"{symbol}|{count}|{summary}|{columns}|{interval}",
+                    fp,
                     price_ttl(),
-                    s, source="vnstock", data_time=s.get("last_t"),
+                    s, source="vnstock", data_time=s.get("last_t"), warnings=warnings,
                 )
             return await cache_store(
                 "vn_index_ohlcv",
-                f"{symbol}|{count}|{summary}|{columns}|{interval}",
+                fp,
                 price_ttl(),
                 {"symbol": symbol.upper(), "bars": _project(rows, columns)},
                 source="vnstock",
                 data_time=last_bar_time(rows),
+                warnings=warnings,
             )
         except (ProviderUnavailable, ProviderBadData) as exc:
             return _na("vn_index_ohlcv", str(exc))
@@ -109,27 +114,31 @@ def register_vn_ext_tools(server: FastMCP) -> list[dict[str, Any]]:
         Không dùng khi: nến ngày/tuần/tháng thông thường (ưu tiên vn_quote_history — có fallback
             ssi→dnse); cần nhiều mã (dùng market_candles_batch).
 
+        count: số nến yêu cầu, tối đa 5000 mỗi lần gọi (nhiều hơn bị cắt, có warning).
         interval: cỡ nến ('1D' ngày; intraday như '1m'/'15m' nếu nguồn hỗ trợ).
         summary/columns: summary chỉ trả {count,last,high,low}; columns giữ trường nêu tên.
         """
         # v2: index codes are refused (they came back /1000 from the equity group, #77).
-        fp = f"v2|{symbol}|{count}|{summary}|{columns}|{interval}"
+        # v3: at most MAX_BARS bars per call; the key keeps the requested count.
+        fp = f"v3|{symbol}|{count}|{summary}|{columns}|{interval}"
         hit = await cache_lookup("vn_equity_ohlcv", fp)
         if hit is not None:
             return hit
+        bars, warnings = clamp_bars(count, "count")
         try:
-            rows = await _call("vn_equity_ohlcv", vn_p.equity_ohlcv, symbol, count, interval)
+            rows = await _call("vn_equity_ohlcv", vn_p.equity_ohlcv, symbol, bars, interval)
             if summary:
                 s = _summarize(symbol, rows)
                 return await cache_store(
                     "vn_equity_ohlcv", fp, price_ttl(),
-                    s, source="vnstock", data_time=s.get("last_t"),
+                    s, source="vnstock", data_time=s.get("last_t"), warnings=warnings,
                 )
             return await cache_store(
                 "vn_equity_ohlcv", fp, price_ttl(),
                 {"symbol": symbol.upper(), "bars": _project(rows, columns)},
                 source="vnstock",
                 data_time=last_bar_time(rows),
+                warnings=warnings,
             )
         except (ProviderUnavailable, ProviderBadData) as exc:
             return _na("vn_equity_ohlcv", str(exc))
@@ -144,26 +153,30 @@ def register_vn_ext_tools(server: FastMCP) -> list[dict[str, Any]]:
     ) -> dict[str, Any]:
         """Futures bars. Use for derivatives backtest input.
 
+        count: bars requested, at most 5000 per call (more is trimmed, with a warning).
         interval: bar size ('1D' daily; intraday like '1m'/'15m' where supported).
         summary/columns: summary returns {count,last,high,low} only; columns keeps named fields.
         """
-        fp = f"{symbol}|{count}|{summary}|{columns}|{interval}"
+        # v2: at most MAX_BARS bars per call; the key keeps the requested count.
+        fp = f"v2|{symbol}|{count}|{summary}|{columns}|{interval}"
         hit = await cache_lookup("vn_futures_ohlcv", fp)
         if hit is not None:
             return hit
+        bars, warnings = clamp_bars(count, "count")
         try:
-            rows = await _call("vn_futures_ohlcv", vn_p.futures_ohlcv, symbol, count, interval)
+            rows = await _call("vn_futures_ohlcv", vn_p.futures_ohlcv, symbol, bars, interval)
             if summary:
                 s = _summarize(symbol, rows)
                 return await cache_store(
                     "vn_futures_ohlcv", fp, price_ttl(),
-                    s, source="vnstock", data_time=s.get("last_t"),
+                    s, source="vnstock", data_time=s.get("last_t"), warnings=warnings,
                 )
             return await cache_store(
                 "vn_futures_ohlcv", fp, price_ttl(),
                 {"symbol": symbol.upper(), "bars": _project(rows, columns)},
                 source="vnstock",
                 data_time=last_bar_time(rows),
+                warnings=warnings,
             )
         except (ProviderUnavailable, ProviderBadData) as exc:
             return _na("vn_futures_ohlcv", str(exc))
@@ -212,25 +225,29 @@ def register_vn_ext_tools(server: FastMCP) -> list[dict[str, Any]]:
     ) -> dict[str, Any]:
         """Crypto bars. Use for digital-asset regime reads.
 
+        count: bars requested, at most 5000 per call (more is trimmed, with a warning).
         summary/columns: summary returns {count,last,high,low} only; columns keeps named fields.
         """
-        fp = f"{symbol}|{count}|{summary}|{columns}"
+        # v2: at most MAX_BARS bars per call; the key keeps the requested count.
+        fp = f"v2|{symbol}|{count}|{summary}|{columns}"
         hit = await cache_lookup("vn_crypto_ohlcv", fp)
         if hit is not None:
             return hit
+        bars, warnings = clamp_bars(count, "count")
         try:
-            rows = await _call("vn_crypto_ohlcv", vn_p.crypto_ohlv, symbol, count)
+            rows = await _call("vn_crypto_ohlcv", vn_p.crypto_ohlv, symbol, bars)
             if summary:
                 s = _summarize(symbol, rows)
                 return await cache_store(
                     "vn_crypto_ohlcv", fp, TTL_SECONDS["market"],  # 24/7: fixed 60s
-                    s, source="vnstock", data_time=s.get("last_t"),
+                    s, source="vnstock", data_time=s.get("last_t"), warnings=warnings,
                 )
             return await cache_store(
                 "vn_crypto_ohlcv", fp, TTL_SECONDS["market"],
                 {"symbol": symbol.upper(), "bars": _project(rows, columns)},
                 source="vnstock",
                 data_time=last_bar_time(rows),
+                warnings=warnings,
             )
         except (ProviderUnavailable, ProviderBadData) as exc:
             return _na("vn_crypto_ohlcv", str(exc))
