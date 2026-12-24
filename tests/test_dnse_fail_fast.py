@@ -73,3 +73,22 @@ def test_dnse_is_tried_again_when_the_window_ends(monkeypatch):
     _use(monkeypatch, healthy)
     assert dnse._get("/price/FPT/quotes/latest") == {"ok": True}
     assert len(healthy.calls) == 1
+
+
+def test_connect_phase_is_capped_but_the_read_keeps_the_full_timeout(monkeypatch):
+    seen: list[Any] = []
+
+    class _Recording(_Client):
+        def get(self, url: str, **kwargs: Any) -> Any:
+            seen.append(kwargs.get("timeout"))
+            return super().get(url, **kwargs)
+
+    _use(monkeypatch, _Recording())
+    dnse._get("/price/FPT/quotes/latest")
+    dnse._get("/price/FPT/quotes/latest", timeout=2)
+    first, short = seen
+    assert isinstance(first, httpx.Timeout)
+    assert first.connect == dnse.CONNECT_TIMEOUT_S
+    assert first.read == 20
+    # a caller timeout below the cap is never raised by it
+    assert short.connect == 2 and short.read == 2
